@@ -57,10 +57,11 @@ def aa(v):
 bpy.ops.wm.read_factory_settings(use_empty=True)
 bpy.ops.import_scene.fbx(filepath=RIG, automatic_bone_orientation=False)
 arm = next(o for o in bpy.data.objects if o.type == "ARMATURE")
+KEEP = OUT.endswith(".blend")  # .blend out: keep the rig's character mesh and save a scene (for rendering)
 for o in list(bpy.data.objects):
-    if o is not arm:
+    if o is not arm and not (KEEP and o.type == "MESH"):
         bpy.data.objects.remove(o)
-pre = "mixamorig:" if any(b.name.startswith("mixamorig:") for b in arm.data.bones) else ""
+pre = next(b.name[:-4] for b in arm.data.bones if b.name.endswith("Hips"))  # "mixamorig:", "mixamorig1:", "" ...
 if arm.animation_data:
     arm.animation_data.action = None
 act = bpy.data.actions.new("EDGE")
@@ -113,6 +114,10 @@ for f in range(N):
     hips_pb.location = rest[hips.name].inverted() @ world
     hips_pb.keyframe_insert("location", frame=f + 1)
 
+if KEEP:
+    bpy.ops.wm.save_as_mainfile(filepath=OUT)
+    print("wrote", OUT, N, "frames")
+    sys.exit()
 bpy.ops.export_scene.fbx(filepath=OUT, use_selection=False, object_types={"ARMATURE"}, add_leaf_bones=False,
                          bake_anim=True, bake_anim_use_all_actions=False, bake_anim_use_nla_strips=False,
                          bake_anim_force_startend_keying=True, bake_anim_simplify_factor=1.0)
