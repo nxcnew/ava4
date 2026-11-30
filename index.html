@@ -3126,6 +3126,7 @@ async function loadLibrary(groups, label) {
   const web = [...walks, ...crowd, ...allDances, ...chars].some(f => f.load);
   const nDances = web ? WEB_DANCES : FIRST_DANCES;
   const firstDances = allDances.slice(0, nDances), laterDances = allDances.slice(nDances);
+  laterDances.forEach(f => danceLib.push({ f, name: f.name.replace(/\.fbx$/i, ''), state: 'wait' }));
   const entries = chars.map(rosterAdd).filter(Boolean);
   const skip = r => NOT_AT_START.some(n => n.toLowerCase() === r.name.toLowerCase());
   const always = entries.filter(r => ALWAYS_AT_START.some(n => n.toLowerCase() === r.name.toLowerCase()));
@@ -3160,7 +3161,7 @@ async function loadLibrary(groups, label) {
   // Phase 2 (in the background): the rest of the characters walk in one by one; remaining dances trickle in between.
   laterChars.forEach(r => enqueueAvatar(r, { fromDoor: true, gap: 3500 }));
   (async () => {
-    for (const f of laterDances) { await loadMotionFiles([f], null); await sleep(250); }
+    for (const e of [...danceLib]) { if (e.state !== 'wait') continue; await loadLibDance(e, false); await sleep(250); }
     setLib(`${label}: all ${dances.length} dances loaded.`);
   })();
 }
@@ -3822,7 +3823,25 @@ function updateMoveLine() {
 }
 function updateCounts() {
   $('#songCount').textContent = songs.length ? `${songs.filter(s => s.enabled).length}/${songs.length} songs` : '';
-  $('#danceCount').textContent = dances.length ? `${dances.filter(d => d.enabled).length}/${dances.length} in mix` : '';
+  $('#danceCount').textContent = dances.length ? `${dances.filter(d => d.enabled).length}/${dances.length} in mix${danceLib.length ? ` · ${danceLib.length} to load` : ''}` : '';
+}
+// Library dances not loaded yet stay listed (dimmed, with a download bar), like characters, so any one can be
+// picked straight away: clicking it downloads it first, then switches to it on the next beat.
+const danceLib = [];
+async function loadLibDance(e, play) {
+  if (play) e.play = true;
+  if (e.state === 'loading') return;
+  e.state = 'loading';
+  if (e.f.load) {
+    e.f.onprogress = () => { const b = e.li?.querySelector('.bar i'); if (b) b.style.width = `${100 * e.f.progress}%`; };
+    e.f.load().catch(() => {});
+  }
+  renderList();
+  await loadMotionFiles([e.f], null);
+  const k = danceLib.indexOf(e); if (k >= 0) danceLib.splice(k, 1);
+  const i = dances.findIndex(d => d.name === e.name);
+  if (e.play && i >= 0) { choreo.queued = i; choreo.switchAt = Math.floor(nowBeat()) + 1; }
+  renderList();
 }
 function renderList() {
   const ul = $('#dances'); ul.innerHTML = '';
@@ -3846,6 +3865,17 @@ function renderList() {
     li.querySelector('.x').addEventListener('click', e => { e.stopPropagation(); removeDance(i); });
     ul.appendChild(li);
   });
+  danceLib.forEach(e => {
+    const li = document.createElement('li');
+    li.className = 'item dl';
+    li.title = 'Click to load this dance and switch to it';
+    li.innerHTML = `<span class="nm"></span><span class="meta">${e.state === 'loading' ? 'loading…' : 'not loaded'}</span>${e.f.load ? `<span class="bar"><i style="width:${100 * (e.f.progress || 0)}%"></i></span>` : ''}`;
+    li.querySelector('.nm').textContent = e.name;
+    li.addEventListener('click', () => loadLibDance(e, true));
+    e.li = li;
+    ul.appendChild(li);
+  });
+  $('#emptyList').hidden = dances.length + danceLib.length > 0;
   $('#danceTools').hidden = !dances.length;
   updateCounts();
   updateMoveLine();

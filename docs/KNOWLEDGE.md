@@ -6,6 +6,14 @@ Running context for this project: what was decided, why, and what's still open. 
 
 ## Version log
 
+### v30 - 2026-11-30 - Dance list shows the whole library, first generated dance, Elise out
+
+**Dances list:** every dance in the library is listed from the start, like characters. Ones not downloaded yet are dimmed with a download bar; clicking one downloads it and switches to it on the next beat. The background trickle still loads the rest one by one.
+
+**EDGE Night Shift Shuffle:** a full-length (137.5 s) dance generated from the song by the EDGE music-to-dance model (SMPL motion), retargeted onto the Mixamo rig with `scripts/blender/smpl_to_mixamo.py` (per-limb error 2-9 deg, checked with `check_retarget.py`). Its song, Night Shift Shuffle, is in `songs/`. To watch it as made, untick Auto-mix and click the dance; auto-mix otherwise cuts it into 4-bar pieces like any other clip.
+
+**Elise removed:** her licensed FBX moved out of the repo folder to `../ava4-licensed/avatars/` (kept, not deleted), so the manifest no longer lists a file the live site doesn't have.
+
 ### v29 - 2026-11-09 - Composer close-up, Elise, Pixel Streaming set-up
 
 **Direction (owner):** forget dancing for now. A close-up 3D character the user talks to (a live music composer/DJ) comes first; dance videos later. Keep third-party services and running costs to a minimum: run on the visitor's device wherever possible. A mix of 2D video (later, for photoreal dance clips rendered once) and 3D (talking, live) is the plan. Purchased characters keep their own hair.
