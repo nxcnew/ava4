@@ -409,6 +409,7 @@ ul.list:empty{display:none}
         <button class="acc-head" type="button" aria-expanded="true"><span class="acc-title">Sequence</span><span class="acc-count"></span><svg class="chev" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true"><path d="M4 6l4 4 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
         <div class="acc-wrap"><div class="acc-inner"><div class="acc-pad">
           <label class="inline" for="auto"><input type="checkbox" id="auto" checked> Auto-mix ticked dances</label>
+          <label class="inline" for="choreoOn" title="Moves change on 8-bar phrases, matched to how hard each part of the song hits; a chorus that comes back gets the same move"><input type="checkbox" id="choreoOn" checked> Choreograph to the song</label>
           <label class="inline" for="bars">Switch every
             <select id="bars"><option value="2">2 bars</option><option value="4" selected>4 bars</option><option value="8">8 bars</option></select>
           </label>
@@ -2066,7 +2067,21 @@ function makeClipInfo(name, clip, srcHipsY) {
   const a = analyzeClip(clip);
   stabilize(clip, a.period);
   clip.name = name;
-  return { name, clip, srcHipsY, period: a.period, offset: a.offset, bpm: 60 / a.period, enabled: true };
+  return { name, clip, srcHipsY, period: a.period, offset: a.offset, bpm: 60 / a.period, enabled: true, energy: clipEnergy(clip, a.period) };
+}
+// How hard a clip works: mean rotation change of the limb bones per beat (radians), so moves can be matched to how
+// loud and busy each part of a song is. Measured over the whole clip at 8 samples per beat.
+function clipEnergy(clip, period) {
+  const tr = clip.tracks.filter(t => t.name.endsWith('.quaternion') && /(Arm|ForeArm|UpLeg|Leg|Spine|Hips)\.quaternion$/.test(t.name));
+  if (!tr.length || clip.duration < 1) return 0;
+  const dt = period / 8, n = Math.floor(clip.duration / dt), q0 = new THREE.Quaternion(), q1 = new THREE.Quaternion();
+  let sum = 0;
+  for (const t of tr) {
+    const it = t.createInterpolant();
+    q0.fromArray(it.evaluate(0));
+    for (let i = 1; i <= n; i++) { q1.fromArray(it.evaluate(i * dt)); sum += q0.angleTo(q1); q0.copy(q1); }
+  }
+  return sum / tr.length / Math.max(1, n / 8); // per beat
 }
 function motionKind(name, hint) {
   if (hint === 'crowd' || /^crowd\b/i.test(name)) return 'crowd';
@@ -3572,7 +3587,9 @@ function songAnalysis(x, sr) {
   }
   const punch = cands.sort((a, b) => b.p - a.p).slice(0, 3).sort((a, b) => a.c - b.c).map(k => [barI[k.c], k.bars]);
   const bpm = 60 * fps / period;
-  return { beats, down, bpm: Math.round(bpm * 10) / 10, chill, punch };
+  // energy: each bar's loudness x hit strength relative to the song's median bar (1 = typical), for the choreographer
+  const energy = { first: barI[0] ?? 0, bars: P.map(p => Math.round(100 * p / (pMed || 1)) / 100) };
+  return { beats, down, bpm: Math.round(bpm * 10) / 10, chill, punch, energy };
 }
 
 let beatWorker = null, jobId = 0;
@@ -3778,15 +3795,61 @@ function withChill(plan, beat) {
 /* ---------------- Choreography ---------------- */
 const choreo = { cur: -1, prev: -1, segStart: 0, prevSegStart: 0, fadeStart: -10, switchAt: Infinity, queued: -1, seg: 0 };
 const segBeats = () => +$('#bars').value * 4;
-function pickNext(cur) {
+function pickNext(cur, beat = choreo.switchAt) {
+  const cp = isFinite(beat) ? choreoPick(cur, beat) : -1;
+  if (cp >= 0) return cp;
   let c = dances.map((d, i) => i).filter(i => dances[i].enabled && i !== cur);
   if (!c.length) c = dances.map((d, i) => i).filter(i => dances[i].enabled);
   if (!c.length) c = dances.map((d, i) => i);
   return c[Math.floor(Math.random() * c.length)];
 }
-function resetChoreo() { choreo.cur = -1; choreo.prev = -1; choreo.queued = -1; }
+function resetChoreo() { choreo.cur = -1; choreo.prev = -1; choreo.queued = -1; choreo.plan = []; }
 // Auto switches always land on a bar line (every 4 beats), even after a manual mid-bar switch.
-function planSwitch() { choreo.switchAt = $('#auto').checked ? Math.ceil((choreo.segStart + segBeats()) / 4) * 4 : Infinity; }
+function planSwitch() {
+  if (!$('#auto').checked) { choreo.switchAt = Infinity; return; }
+  const ph = songPhrases();
+  if (ph) { // choreographer: the next 8-bar phrase line of this song
+    const k = Math.floor((choreo.segStart - ph.first) / 32) + 1;
+    choreo.switchAt = ph.first + 32 * Math.max(0, k); return;
+  }
+  choreo.switchAt = Math.ceil((choreo.segStart + segBeats()) / 4) * 4;
+}
+
+/* Choreographer: with "Choreograph" on and a song playing, moves follow the song instead of a shuffle.
+   Switches land on 8-bar phrases counted from the first downbeat. Each phrase gets the ticked dance whose energy rank
+   (how hard the move works) matches the phrase's rank among the song's phrases (how loud and hard-hitting it is).
+   A phrase with the same energy shape as an earlier one (a chorus coming back) repeats that phrase's move, so the
+   song gets a recognisable routine rather than a random mix, and the same song always gets the same routine. */
+function songPhrases() {
+  if (!$('#choreoOn')?.checked || clock.mode !== 'track' || !clock.map?.energy) return null;
+  const { first, bars } = clock.map.energy;
+  if (!bars.length) return null;
+  if (clock.map.phrases) return clock.map.phrases;
+  const list = [];
+  for (let b = 0; b < bars.length; b += 8) { const p = bars.slice(b, b + 8); list.push({ prof: p, e: p.reduce((s, v) => s + v, 0) / p.length }); }
+  const sorted = list.map(p => p.e).sort((a, b) => a - b);
+  list.forEach(p => { p.rank = sorted.indexOf(p.e) / Math.max(1, sorted.length - 1); });
+  return (clock.map.phrases = { first, list });
+}
+function choreoPick(cur, beat) {
+  const ph = songPhrases(); if (!ph) return -1;
+  const k = Math.max(0, Math.floor((beat - ph.first) / 32)), p = ph.list[Math.min(k, ph.list.length - 1)];
+  const plan = choreo.plan || (choreo.plan = []);
+  if (plan[k] >= 0 && dances[plan[k]]?.enabled) return plan[k];
+  // a returning section: same shape as an earlier phrase -> same move
+  for (let j = 0; j < k; j++) {
+    const q = ph.list[j]; if (!(plan[j] >= 0) || plan[j] === cur || !dances[plan[j]]?.enabled) continue;
+    const diff = q.prof.reduce((s, v, i) => s + Math.abs(v - (p.prof[i] ?? v)), 0) / q.prof.length;
+    if (diff < 0.12 && Math.abs(q.e - p.e) < 0.1) return (plan[k] = plan[j]);
+  }
+  const pool = dances.map((d, i) => i).filter(i => dances[i].enabled && i !== cur);
+  if (!pool.length) return -1;
+  pool.sort((a, b) => dances[a].energy - dances[b].energy);
+  const recent = new Set(plan.slice(Math.max(0, k - 3), k));
+  const want = p.rank * (pool.length - 1);
+  const pick = pool.map((i, r) => ({ i, cost: Math.abs(r - want) + (recent.has(i) ? pool.length / 3 : 0) })).sort((a, b) => a.cost - b.cost)[0].i;
+  return (plan[k] = pick);
+}
 function mult(d) { // play the clip at half / normal / double its beat so its speed stays natural
   let best = 1, bestErr = Infinity;
   const ref = clock.mode === 'track' && clock.songBpm ? clock.songBpm : clock.bpm; // fixed per song, so it never flips mid-song
@@ -3799,7 +3862,7 @@ function clipTime(d, beat, segStart) { return mod(d.offset + (beat - segStart) *
 function updateChoreo(beat) {
   if (!dances.length) return [];
   if (choreo.cur < 0 || choreo.cur >= dances.length || beat < choreo.segStart - 1) {
-    choreo.cur = choreo.cur >= 0 && choreo.cur < dances.length ? choreo.cur : pickNext(-1);
+    choreo.cur = choreo.cur >= 0 && choreo.cur < dances.length ? choreo.cur : pickNext(-1, beat);
     choreo.prev = -1; choreo.segStart = Math.floor(beat); planSwitch(); renderList();
   }
   if (beat >= choreo.switchAt) {
@@ -4061,6 +4124,7 @@ $('#bpm').addEventListener('input', e => {
   } else { clock.bpm = nb; clock.t0 = performance.now() / 1000 - b * 60 / nb; }
 });
 $('#auto').addEventListener('change', () => { planSwitch(); if (choreo.switchAt <= nowBeat()) choreo.switchAt = Math.floor(nowBeat() / 4) * 4 + 4; });
+$('#choreoOn').addEventListener('change', () => { choreo.plan = []; planSwitch(); if (choreo.switchAt <= nowBeat()) choreo.switchAt = Math.floor(nowBeat() / 4) * 4 + 4; });
 $('#bars').addEventListener('change', planSwitch);
 /* Auto-hide panel: slides out to the right edge, comes back when the pointer touches the edge,
    and leaves again 1.5 s after the pointer moves away (re-entering cancels the timer). */
@@ -4312,6 +4376,9 @@ function frame() {
   renderer.shadowMap.needsUpdate = true;
   renderer.render(scene, camera);
 }
+
+// ?debug exposes the live state for testing from the console or DevTools (window.arena).
+if (new URLSearchParams(location.search).has('debug')) window.arena = { dances, choreo, clock, songs, avatars, playSong, songPhrases };
 
 /* ---------------- Recording mode (?rec=1) ---------------- */
 // Waits for the library (only the ?cast character and the ?dance clip load), switches to ?env, untick auto-mix,

@@ -6,6 +6,16 @@ Running context for this project: what was decided, why, and what's still open. 
 
 ## Version log
 
+### v31 - 2026-11-30 - Choreographer, recording mode, dances keep the avatar's proportions
+
+**Choreographer** (Sequence > "Choreograph to the song", on by default): with a song playing and auto-mix on, moves switch on 8-bar phrases from the first downbeat instead of every few bars at random. Each dance gets an energy score (mean limb rotation per beat, `clipEnergy`); each song gets per-bar energy (loudness x hit strength vs the song's median bar, in the beat analysis). A phrase gets the ticked dance whose energy rank matches its own rank in the song; a phrase with the same energy shape as an earlier one (a chorus coming back) repeats that move; recent moves are avoided. Same song, same routine.
+
+**Dances keep only rotations and the hips' travel:** other bones' position and scale tracks belong to the source rig and stretched other characters (seen with the EDGE dance on Janine).
+
+**Recording mode:** `?rec=1&env=club&cast=Janine&song=...&dance=...[&dist=3.6&ty=0.95&phi=1.45]` loads one character and one dance, holds the dance for the whole song from its start, frames the dancer at 720x1280 and records canvas + music to a WebM download. Run it in a separate Chrome started with `--autoplay-policy=no-user-gesture-required`. `?debug` exposes `window.arena` for tests.
+
+**EDGE verdict (owner):** EDGE's generated dances don't look good enough. Next: motion capture from real dance videos, and the choreographer above for scale.
+
 ### v30 - 2026-11-30 - Dance list shows the whole library, first generated dance, Elise out
 
 **Dances list:** every dance in the library is listed from the start, like characters. Ones not downloaded yet are dimmed with a download bar; clicking one downloads it and switches to it on the next beat. The background trickle still loads the rest one by one.
