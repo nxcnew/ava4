@@ -437,6 +437,12 @@ const $ = s => document.querySelector(s);
 const clamp = (x, a, b) => Math.min(b, Math.max(a, x));
 const mod = (x, m) => ((x % m) + m) % m;
 
+// Recording mode, e.g. ?rec=1&env=club&cast=Liz&song=Watch%20Me&dance=EDGE%20Watch%20Me&dist=3.6
+// One character in one scene, one dance held for the whole song from its start; the canvas (720x1280) and the
+// music are recorded to a WebM download. Used to make driving videos for Wan Animate. See "Recording mode" below.
+const REC = new URLSearchParams(location.search).get('rec') ? new URLSearchParams(location.search) : null;
+const recName = k => (REC?.get(k) || '').toLowerCase();
+
 /* ---------------- Renderer & scene ---------------- */
 const canvas = $('#c');
 let renderer;
@@ -456,6 +462,7 @@ renderer.setPixelRatio(dpr);
 // ratio (in steps, down to 1); with headroom for a few seconds, step back up. Fast machines never notice.
 const fpsWatch = { t0: performance.now(), n: 0, slow: 0, fast: 0 };
 function watchFps(now) {
+  if (REC) return; // recording: fixed size and pixel ratio
   const W = fpsWatch; W.n++;
   if (now - W.t0 < 500) return;
   const fps = W.n * 1000 / (now - W.t0); W.t0 = now; W.n = 0;
@@ -2053,6 +2060,9 @@ function restHipsY(obj) { let y = 0; obj.traverse(o => { if (!y && o.isBone && /
 // Every clip gets the same analysis: its own beat, a loop with a whole number of beats, travel removed, canonical bone names.
 function makeClipInfo(name, clip, srcHipsY) {
   clip.tracks.forEach(t => { const i = t.name.indexOf('.'); t.name = canonBone(t.name.slice(0, i)) + t.name.slice(i); });
+  // Only rotations and the hips' travel carry over: bone positions and scales belong to the source rig (its proportions
+  // and units), and on another character they stretch or squash limbs. Each avatar keeps its own skeleton.
+  clip.tracks = clip.tracks.filter(t => !/\.(position|scale)$/.test(t.name) || /Hips\.position$/.test(t.name));
   const a = analyzeClip(clip);
   stabilize(clip, a.period);
   clip.name = name;
@@ -3125,13 +3135,15 @@ async function loadLibrary(groups, label) {
   // Everyone else stays listed but unticked, and loads (downloads, from the web) when you tick them.
   const web = [...walks, ...crowd, ...allDances, ...chars].some(f => f.load);
   const nDances = web ? WEB_DANCES : FIRST_DANCES;
-  const firstDances = allDances.slice(0, nDances), laterDances = allDances.slice(nDances);
+  if (REC) { const k = allDances.findIndex(f => f.name.replace(/\.fbx$/i, '').toLowerCase() === recName('dance')); if (k > 0) allDances.unshift(...allDances.splice(k, 1)); }
+  const firstDances = allDances.slice(0, REC ? 1 : nDances), laterDances = REC ? [] : allDances.slice(nDances);
   laterDances.forEach(f => danceLib.push({ f, name: f.name.replace(/\.fbx$/i, ''), state: 'wait' }));
   const entries = chars.map(rosterAdd).filter(Boolean);
   const skip = r => NOT_AT_START.some(n => n.toLowerCase() === r.name.toLowerCase());
   const always = entries.filter(r => ALWAYS_AT_START.some(n => n.toLowerCase() === r.name.toLowerCase()));
   const pool = entries.filter(r => !skip(r) && !always.includes(r));
-  const picked = [...always, ...shuffle(pool.length ? pool : entries.filter(r => !always.includes(r))).slice(0, START_CHARACTERS)];
+  const picked = REC ? entries.filter(r => r.name.toLowerCase() === recName('cast')).slice(0, 1)
+    : [...always, ...shuffle(pool.length ? pool : entries.filter(r => !always.includes(r))).slice(0, START_CHARACTERS)];
   entries.forEach(r => { r.on = picked.includes(r); });
   const firstChars = picked, laterChars = []; // all starters load together behind the loader
   firstChars.forEach(r => { if (r.src.load) r.src.onprogress = () => showDownload(r); });
@@ -4227,15 +4239,19 @@ function frameCamera(dt) {
   const spread = xs.length ? Math.max(...xs) - Math.min(...xs) : 0;
   const halfH = Math.tan(THREE.MathUtils.degToRad(19));
   const visAspect = Math.max(0.5, w / h);
-  const dist = clamp(Math.max((spread / 2 + 1.3) / (halfH * visAspect), 1.9 / halfH), envCam.min, envCam.max);
+  const dist = REC ? +(REC.get('dist') || 3.6) : clamp(Math.max((spread / 2 + 1.3) / (halfH * visAspect), 1.9 / halfH), envCam.min, envCam.max);
   const t = performance.now() / 1000;
   camOff.copy(camera.position).sub(controls.target);
   sph.setFromVector3(camOff);
-  const k = reduceMotion ? 1 : Math.min(1, dt * 0.9);
+  const k = reduceMotion || REC ? 1 : Math.min(1, dt * 0.9); // recording: the camera is in place from the first frame
+  if (REC && avatars[0]) { // recording: keep the one dancer centred (slow follow, so the frame doesn't jitter)
+    const p = avatars[0].obj.position, kf = REC.snap ? Math.min(1, dt * 1.5) : 1; REC.snap = true;
+    controls.target.x += (p.x - controls.target.x) * kf; controls.target.z += (p.z - controls.target.z) * kf;
+  }
   sph.radius += (dist - sph.radius) * k;
   sph.theta += (wrapAngle((reduceMotion ? 0 : envCam.sway * Math.sin(t * 0.07)) - sph.theta)) * k;
-  sph.phi += (envCam.phi - sph.phi) * k;
-  controls.target.y += (envCam.ty - controls.target.y) * k;
+  sph.phi += ((REC ? +(REC.get('phi') || 1.45) : envCam.phi) - sph.phi) * k;
+  controls.target.y += ((REC ? +(REC.get('ty') || 0.95) : envCam.ty) - controls.target.y) * k;
   camera.position.copy(controls.target).add(camOff.setFromSpherical(sph));
 }
 
@@ -4295,6 +4311,38 @@ function frame() {
   }
   renderer.shadowMap.needsUpdate = true;
   renderer.render(scene, camera);
+}
+
+/* ---------------- Recording mode (?rec=1) ---------------- */
+// Waits for the library (only the ?cast character and the ?dance clip load), switches to ?env, untick auto-mix,
+// plays ?song from its start with ?dance held, records canvas + music, and downloads <cast>_<env>_<song>.webm.
+if (REC) {
+  canvas.style.cssText = 'position:fixed;left:0;top:0;width:360px;height:640px;z-index:50';
+  dpr = 2; renderer.setPixelRatio(2); resize();
+  (async () => {
+    while (!dances.length || !avatars.length || !songs.length || loaderActive) await sleep(300);
+    applyEnv(REC.get('env') || 'club');
+    $('#auto').checked = false;
+    const si = Math.max(0, songs.findIndex(s => s.name.toLowerCase() === recName('song')));
+    songs.forEach((s, i) => { s.enabled = i === si; });
+    ensureAC();
+    const dest = ac.createMediaStreamDestination(); master.connect(dest);
+    await playSong(si);
+    const di = Math.max(0, dances.findIndex(d => d.name.toLowerCase() === recName('dance')));
+    choreo.queued = di; choreo.switchAt = Math.floor(nowBeat()) + 1; // auto-mix is off, so it stays on this dance
+    const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
+    const rec = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9,opus', videoBitsPerSecond: 16e6 });
+    const parts = []; rec.ondataavailable = e => e.data.size && parts.push(e.data);
+    rec.onstop = () => {
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(new Blob(parts, { type: 'video/webm' }));
+      a.download = [REC.get('cast'), envName, songs[si].name].join('_').replace(/[^\w.-]+/g, '-') + '.webm';
+      document.body.appendChild(a); a.click(); document.title = 'REC DONE';
+    };
+    rec.start(1000); document.title = 'REC';
+    await sleep((songBuf.duration + 0.5) * 1000);
+    rec.stop(); stopTrack();
+  })();
 }
 </script>
 
