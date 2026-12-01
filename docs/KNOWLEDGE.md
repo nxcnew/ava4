@@ -6,6 +6,14 @@ Running context for this project: what was decided, why, and what's still open. 
 
 ## Version log
 
+### v32 - 2026-12-01 - Frame-by-frame recording, choreographed takes
+
+**Frame-by-frame recording** (`&frames=1`): real-time recording can drop or stutter frames on a busy scene. With `frames=1` the page hands its clock to a driver once the song is set up: `performance.now()` and the song position follow a virtual clock that `window.recStep()` advances by exactly 1/fps, so every frame is rendered and none is skipped, however slow the machine. `scripts/record_frames.mjs` runs headless Chrome (muted), collects the JPEG frames, and adds the original song file as the audio (frame k = song time k/fps, so it is in sync). `&dpr=3` gives 1080x1920. A 2:20 song takes about 2.5 min (club) to 3.5 min (main stage) on the Mac.
+
+**Choreographed takes:** recording mode without `dance=` loads the whole library (minus the generated EDGE dances) and lets the choreographer pick moves to the song's phrases, instead of holding one clip.
+
+First takes: Janine, Night Shift Shuffle, club floor and main stage, 1080x1920 (in the owner's Downloads, for Wan replacement tests).
+
 ### v31 - 2026-11-30 - Choreographer, recording mode, dances keep the avatar's proportions
 
 **Choreographer** (Sequence > "Choreograph to the song", on by default): with a song playing and auto-mix on, moves switch on 8-bar phrases from the first downbeat instead of every few bars at random. Each dance gets an energy score (mean limb rotation per beat, `clipEnergy`); each song gets per-bar energy (loudness x hit strength vs the song's median bar, in the beat analysis). A phrase gets the ticked dance whose energy rank matches its own rank in the song; a phrase with the same energy shape as an earlier one (a chorus coming back) repeats that move; recent moves are avoided. Same song, same routine.

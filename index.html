@@ -443,6 +443,12 @@ const mod = (x, m) => ((x % m) + m) % m;
 // music are recorded to a WebM download. Used to make driving videos for Wan Animate. See "Recording mode" below.
 const REC = new URLSearchParams(location.search).get('rec') ? new URLSearchParams(location.search) : null;
 const recName = k => (REC?.get(k) || '').toLowerCase();
+// &frames=1: frame-by-frame render instead of real time. Once the song is set up, performance.now() and the song
+// position follow a virtual clock that window.recStep() advances by exactly 1/fps per frame, so a slow machine
+// never drops or stutters frames. A driver (scripts/record_frames.mjs) collects the images and adds the song.
+const RECF = !!REC?.has('frames');
+let recV = null, recV0 = 0; // virtual seconds (null until stepping starts)
+if (RECF) { const realNow = performance.now.bind(performance); performance.now = () => recV === null ? realNow() : recV * 1000; }
 
 /* ---------------- Renderer & scene ---------------- */
 const canvas = $('#c');
@@ -3151,7 +3157,10 @@ async function loadLibrary(groups, label) {
   const web = [...walks, ...crowd, ...allDances, ...chars].some(f => f.load);
   const nDances = web ? WEB_DANCES : FIRST_DANCES;
   if (REC) { const k = allDances.findIndex(f => f.name.replace(/\.fbx$/i, '').toLowerCase() === recName('dance')); if (k > 0) allDances.unshift(...allDances.splice(k, 1)); }
-  const firstDances = allDances.slice(0, REC ? 1 : nDances), laterDances = REC ? [] : allDances.slice(nDances);
+  // recording: just the held ?dance, or (no ?dance, choreographer) the whole library up front so every move is ready
+  // (generated EDGE dances are left out of choreographed takes: the owner judged them poor)
+  const firstDances = REC ? (recName('dance') ? allDances.slice(0, 1) : allDances.filter(f => !/^EDGE /i.test(f.name))) : allDances.slice(0, nDances),
+    laterDances = REC ? [] : allDances.slice(nDances);
   laterDances.forEach(f => danceLib.push({ f, name: f.name.replace(/\.fbx$/i, ''), state: 'wait' }));
   const entries = chars.map(rosterAdd).filter(Boolean);
   const skip = r => NOT_AT_START.some(n => n.toLowerCase() === r.name.toLowerCase());
@@ -3318,7 +3327,10 @@ function ensureAC() {
 }
 
 const clock = { mode: 'silent', bpm: 92, t0: performance.now() / 1000 };
-function audioNow() { return ac.currentTime - (ac.outputLatency || ac.baseLatency || 0); }
+function audioNow() {
+  if (recV !== null) return clock.start + recV - recV0; // frame-by-frame recording: song time = virtual time
+  return ac.currentTime - (ac.outputLatency || ac.baseLatency || 0);
+}
 // With a song, beats come from the tracked grid (follows tempo changes); the bar's downbeat lands on multiples of 4.
 function gridBeat(t) {
   const b = clock.map.beats, n = b.length;
@@ -4385,18 +4397,31 @@ if (new URLSearchParams(location.search).has('debug')) window.arena = { dances, 
 // plays ?song from its start with ?dance held, records canvas + music, and downloads <cast>_<env>_<song>.webm.
 if (REC) {
   canvas.style.cssText = 'position:fixed;left:0;top:0;width:360px;height:640px;z-index:50';
-  dpr = 2; renderer.setPixelRatio(2); resize();
+  dpr = +(REC.get('dpr') || 2); renderer.setPixelRatio(dpr); resize(); // dpr 3 = 1080x1920
   (async () => {
     while (!dances.length || !avatars.length || !songs.length || loaderActive) await sleep(300);
     applyEnv(REC.get('env') || 'club');
-    $('#auto').checked = false;
+    const hold = !!recName('dance'); // with ?dance it is held all song; without, the choreographer picks moves to the phrases
+    $('#auto').checked = !hold;
     const si = Math.max(0, songs.findIndex(s => s.name.toLowerCase() === recName('song')));
     songs.forEach((s, i) => { s.enabled = i === si; });
     ensureAC();
     const dest = ac.createMediaStreamDestination(); master.connect(dest);
     await playSong(si);
-    const di = Math.max(0, dances.findIndex(d => d.name.toLowerCase() === recName('dance')));
-    choreo.queued = di; choreo.switchAt = Math.floor(nowBeat()) + 1; // auto-mix is off, so it stays on this dance
+    if (hold) {
+      const di = Math.max(0, dances.findIndex(d => d.name.toLowerCase() === recName('dance')));
+      choreo.queued = di; choreo.switchAt = Math.floor(nowBeat()) + 1; // auto-mix is off, so it stays on this dance
+    }
+    if (RECF) { // hand the clock to the driver: no live audio, no animation loop; each recStep renders the next frame
+      stopTrack(); renderer.setAnimationLoop(null);
+      const fps = +(REC.get('fps') || 30);
+      recV = recV0 = performance.now() / 1000;
+      window.recInfo = { fps, duration: songBuf.duration, name: [REC.get('cast'), envName, songs[si].name].join('_').replace(/[^\w.-]+/g, '-'),
+        size: [canvas.width, canvas.height] };
+      window.recStep = (q = 0.95) => { recV += 1 / fps; frame(); return canvas.toDataURL('image/jpeg', q); };
+      document.title = 'REC READY';
+      return;
+    }
     const stream = new MediaStream([...canvas.captureStream(30).getVideoTracks(), ...dest.stream.getAudioTracks()]);
     const rec = new MediaRecorder(stream, { mimeType: 'video/webm;codecs=vp9,opus', videoBitsPerSecond: 16e6 });
     const parts = []; rec.ondataavailable = e => e.data.size && parts.push(e.data);
