@@ -1125,7 +1125,8 @@ function updateScreen(beat, bar, dt, t) {
     S.bar = bar;
     if (S.camTo && bar >= S.camUntil) S.camTo = 0;
     // The camera: now and then (about one phrase in seven, 90 s apart at least), only with dancers on stage
-    if (!S.camTo && stageSet.size && t - S.lastCam > 90 && Math.random() < 0.14) { S.camTo = 1; S.camUntil = bar + 8; S.lastCam = t; S.camFx = Math.floor(Math.random() * 3); }
+    // (never while recording: a giant second dancer on the screen confuses Wan's person tracking)
+    if (!REC && !S.camTo && stageSet.size && t - S.lastCam > 90 && Math.random() < 0.14) { S.camTo = 1; S.camUntil = bar + 8; S.lastCam = t; S.camFx = Math.floor(Math.random() * 3); }
     // Art: 8 or 16 bars of a still, then 8-16 bars of the generative looks; the next still loads in the meantime
     if (S.artTo && bar >= S.until) { S.artTo = 0; S.until = bar + (Math.random() < 0.5 ? 8 : 16); nextArt(); }
     else if (!S.artTo && bar >= S.until && S.next) {
